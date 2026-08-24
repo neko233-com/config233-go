@@ -1,6 +1,6 @@
 module github.com/neko233-com/config233-go
 
-go 1.21
+go 1.27.0
 
 require (
 	github.com/fsnotify/fsnotify v1.7.0

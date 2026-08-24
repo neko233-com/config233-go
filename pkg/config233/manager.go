@@ -788,11 +788,18 @@ func (cm *ConfigManager233) idToString(id interface{}) (string, bool) {
 	}
 }
 
-// GetConfigById 根据 ID 获取单个配置（O(1) 查找）- 指定管理器
-func GetConfigById[T any](id interface{}) (*T, bool) {
-	cm := GetInstance()
+// GetConfigById 根据 ID 获取单个配置（O(1) 查找）。
+func (cm *ConfigManager233) GetConfigById[T any](id interface{}) (*T, bool) {
+	if cm == nil {
+		return nil, false
+	}
 	configName := typeNameOf[T]()
 	return getConfigByIdWithNameForManager[T](cm, configName, id)
+}
+
+// GetConfigById 根据 ID 获取全局配置管理器中的单个配置（兼容旧的包级调用）。
+func GetConfigById[T any](id interface{}) (*T, bool) {
+	return GetInstance().GetConfigById[T](id)
 }
 
 // getConfigByIdWithNameForManager 根据配置名和 ID 获取单个配置 - 指定管理器（内部使用）
@@ -1098,10 +1105,12 @@ func convertSliceToStructSlice[T any](data []interface{}) ([]*T, error) {
 	return result, nil
 }
 
-// GetConfigList 获取某类型的所有配置列表（纯泛型）- 指定管理器
-// 返回 []*T，相当于 map.values() 转 slice
-func GetConfigList[T any]() []*T {
-	cm := GetInstance()
+// GetConfigList 获取当前配置管理器中某类型的所有配置列表。
+// 返回 []*T，相当于 map.values() 转 slice。
+func (cm *ConfigManager233) GetConfigList[T any]() []*T {
+	if cm == nil {
+		return nil
+	}
 	configName := typeNameOf[T]()
 
 	// Lock-Free
@@ -1123,10 +1132,17 @@ func GetConfigList[T any]() []*T {
 	return result
 }
 
-// GetConfigListCount 获取某类型配置列表的数量（纯泛型）
+// GetConfigList 获取全局配置管理器中的某类型配置列表（兼容旧的包级调用）。
+func GetConfigList[T any]() []*T {
+	return GetInstance().GetConfigList[T]()
+}
+
+// GetConfigListCount 获取当前配置管理器中某类型配置列表的数量。
 // 只读取缓存中的切片长度，不做结构体转换，避免重复触发生命周期回调
-func GetConfigListCount[T any]() int {
-	cm := GetInstance()
+func (cm *ConfigManager233) GetConfigListCount[T any]() int {
+	if cm == nil {
+		return 0
+	}
 	configName := typeNameOf[T]()
 
 	// Lock-Free
@@ -1142,10 +1158,17 @@ func GetConfigListCount[T any]() int {
 	return len(slice)
 }
 
-// GetConfigMap 获取某类型的配置映射（纯泛型）
+// GetConfigListCount 获取全局配置管理器中的某类型配置数量（兼容旧的包级调用）。
+func GetConfigListCount[T any]() int {
+	return GetInstance().GetConfigListCount[T]()
+}
+
+// GetConfigMap 获取当前配置管理器中某类型的配置映射。
 // 返回 map[string]*T，其中 key 是配置的 ID
-func GetConfigMap[T any]() map[string]*T {
-	cm := GetInstance()
+func (cm *ConfigManager233) GetConfigMap[T any]() map[string]*T {
+	if cm == nil {
+		return nil
+	}
 	configName := typeNameOf[T]()
 
 	// Lock-Free
@@ -1175,10 +1198,17 @@ func GetConfigMap[T any]() map[string]*T {
 	return result
 }
 
+// GetConfigMap 获取全局配置管理器中的某类型配置映射（兼容旧的包级调用）。
+func GetConfigMap[T any]() map[string]*T {
+	return GetInstance().GetConfigMap[T]()
+}
+
 // getKvConfigInternal 获取 KV 配置对应的泛型配置对象
 // 对于未找到的配置，会打错误日志
-func getKvConfigInternal[T any](id string) (*T, bool) {
-	cm := GetInstance()
+func (cm *ConfigManager233) getKvConfigInternal[T any](id string) (*T, bool) {
+	if cm == nil {
+		return nil, false
+	}
 	configName := typeNameOf[T]()
 
 	// 获取配置项
@@ -1202,9 +1232,9 @@ func getKvConfigInternal[T any](id string) (*T, bool) {
 //	string: 配置的字符串值
 //
 // 注意: 这里的 T 不再受 IKvConfig 约束，实际约束由运行时的类型断言保证（*T 或 T 需要实现 IKvConfig）
-func GetKvToString[T any](id string, defaultVal string) string {
+func (cm *ConfigManager233) GetKvToString[T any](id string, defaultVal string) string {
 	// 获取配置项
-	config, exists := getKvConfigInternal[T](id)
+	config, exists := cm.getKvConfigInternal[T](id)
 	if !exists {
 		return defaultVal
 	}
@@ -1224,6 +1254,11 @@ func GetKvToString[T any](id string, defaultVal string) string {
 	return value
 }
 
+// GetKvToString 获取全局配置管理器中的字符串 KV 值（兼容旧的包级调用）。
+func GetKvToString[T any](id string, defaultVal string) string {
+	return GetInstance().GetKvToString[T](id, defaultVal)
+}
+
 // GetKvToInt 从 KV 配置中获取整数值
 // 参数:
 //
@@ -1235,9 +1270,9 @@ func GetKvToString[T any](id string, defaultVal string) string {
 //	int: 配置的整数值
 //
 // 注意: 这里的 T 不再受 IKvConfig 约束，实际约束由运行时的类型断言保证（*T 或 T 需要实现 IKvConfig）
-func GetKvToInt[T any](id string, defaultVal int) int {
+func (cm *ConfigManager233) GetKvToInt[T any](id string, defaultVal int) int {
 	// 获取配置项
-	config, exists := getKvConfigInternal[T](id)
+	config, exists := cm.getKvConfigInternal[T](id)
 	if !exists {
 		return defaultVal
 	}
@@ -1262,6 +1297,11 @@ func GetKvToInt[T any](id string, defaultVal int) int {
 	return defaultVal
 }
 
+// GetKvToInt 获取全局配置管理器中的整数 KV 值（兼容旧的包级调用）。
+func GetKvToInt[T any](id string, defaultVal int) int {
+	return GetInstance().GetKvToInt[T](id, defaultVal)
+}
+
 // GetKvToBoolean 从 KV 配置中获取布尔值
 // 参数:
 //
@@ -1273,9 +1313,9 @@ func GetKvToInt[T any](id string, defaultVal int) int {
 //	bool: 配置的布尔值
 //
 // 注意: 这里的 T 不再受 IKvConfig 约束，实际约束由运行时的类型断言保证（*T 或 T 需要实现 IKvConfig）
-func GetKvToBoolean[T any](id string, defaultVal bool) bool {
+func (cm *ConfigManager233) GetKvToBoolean[T any](id string, defaultVal bool) bool {
 	// 获取配置项
-	config, exists := getKvConfigInternal[T](id)
+	config, exists := cm.getKvConfigInternal[T](id)
 	if !exists {
 		return defaultVal
 	}
@@ -1308,6 +1348,11 @@ func GetKvToBoolean[T any](id string, defaultVal bool) bool {
 	}
 }
 
+// GetKvToBoolean 获取全局配置管理器中的布尔 KV 值（兼容旧的包级调用）。
+func GetKvToBoolean[T any](id string, defaultVal bool) bool {
+	return GetInstance().GetKvToBoolean[T](id, defaultVal)
+}
+
 // GetKvToCsvStringList 从 KV 配置中获取 CSV 字符串列表（按逗号分隔）
 // 参数:
 //
@@ -1319,9 +1364,9 @@ func GetKvToBoolean[T any](id string, defaultVal bool) bool {
 //	[]string: 解析后的字符串列表（按逗号分隔）
 //
 // 注意: 这里的 T 不再受 IKvConfig 约束，实际约束由运行时的类型断言保证（*T 或 T 需要实现 IKvConfig）
-func GetKvToCsvStringList[T any](id string, defaultVal []string) []string {
+func (cm *ConfigManager233) GetKvToCsvStringList[T any](id string, defaultVal []string) []string {
 	// 获取配置项
-	config, exists := getKvConfigInternal[T](id)
+	config, exists := cm.getKvConfigInternal[T](id)
 	if !exists {
 		return defaultVal
 	}
@@ -1353,6 +1398,11 @@ func GetKvToCsvStringList[T any](id string, defaultVal []string) []string {
 	}
 
 	return result
+}
+
+// GetKvToCsvStringList 获取全局配置管理器中的 CSV 字符串列表 KV 值（兼容旧的包级调用）。
+func GetKvToCsvStringList[T any](id string, defaultVal []string) []string {
+	return GetInstance().GetKvToCsvStringList[T](id, defaultVal)
 }
 
 // Reload 热重载所有配置
