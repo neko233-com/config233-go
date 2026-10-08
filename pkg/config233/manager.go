@@ -2,6 +2,7 @@ package config233
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/fsnotify/fsnotify"
 )
@@ -20,14 +20,15 @@ import (
 // 内部使用 Config233 进行文件监听和配置处理
 type ConfigManager233 struct {
 	mutex            sync.RWMutex                      // 读写锁，保证线程安全
+	reloadMu         sync.Mutex                        // 防止候选提交与单表缓存写入交错
+	loadMu           sync.Mutex                        // 兼容全量重载调用的串行准备与提交
+	cacheState       atomic.Pointer[managerCache]      // 单次切换 ID 与列表索引
 	configs          map[string]interface{}            // 配置名 -> 配置数据映射
 	configMaps       map[string]map[string]interface{} // 配置名 -> (ID -> 配置数据) 映射
 	configDir        string                            // 配置目录路径
 	reloadFuncs      []func()                          // 配置重载时的回调函数列表
 	businessManagers []IBusinessConfigManager          // 业务配置管理器列表
 	watcher          *fsnotify.Watcher                 // 文件监听器
-	globalIdMaps     atomic.Value                      // 缓存 ID -> interface{} (存储 *map[string]map[string]interface{})
-	globalSlices     atomic.Value                      // 缓存 slice []interface{} (存储 *map[string][]interface{})
 	registeredTypes  map[string]reflect.Type           // 已注册的类型
 	registerTypeMu   sync.RWMutex                      // 保护 registeredTypes
 	isStarted        atomic.Bool                       // 是否已启动，启动后不允许修改配置目录
@@ -66,9 +67,8 @@ func GetInstance() *ConfigManager233 {
 			registeredTypes:  make(map[string]reflect.Type),
 		}
 
-		// 初始化 atomic.Value
-		instance.globalIdMaps.Store(&map[string]map[string]interface{}{})
-		instance.globalSlices.Store(&map[string][]interface{}{})
+		// 初始化完整版本索引
+		instance.cacheState.Store(newManagerCache())
 	})
 	return instance
 }
@@ -141,8 +141,7 @@ func NewConfigManager233(configDir string) *ConfigManager233 {
 		manager.configMaps = make(map[string]map[string]interface{})
 		manager.configDir = configDir
 		// 清空缓存
-		manager.globalIdMaps.Store(&map[string]map[string]interface{}{})
-		manager.globalSlices.Store(&map[string][]interface{}{})
+		manager.cacheState.Store(newManagerCache())
 		// 重置首次加载标志（用于测试场景）
 		manager.isFirstLoadDone.Store(false)
 		// 清空业务管理器列表（用于测试场景）
@@ -326,7 +325,7 @@ func (cm *ConfigManager233) convertMapToRegisteredStruct(configName string, data
 		}
 
 		if err := setFieldValueFromInterface(fieldValue, value, configName, fieldName); err != nil {
-			fmt.Printf("\033[31m[config233] 字段类型转换失败 [%s.%s]: %v\033[0m\n", configName, fieldName, err)
+			return nil, fmt.Errorf("字段类型转换失败 [%s.%s]: %w", configName, fieldName, err)
 		}
 	}
 
@@ -640,20 +639,8 @@ func (cm *ConfigManager233) convertSliceToRegisteredStructSlice(configName strin
 	return result, nil
 }
 
-// LoadAllConfigs 从目录加载所有配置（并行加载以提升性能）
-// 遍历配置目录，自动识别并加载所有支持格式的配置文件
-// 支持的格式包括: Excel (.xlsx, .xls), JSON (.json), TSV (.tsv)
-//
-// 性能优化：使用并行加载大幅提升首次启动速度
-// - 文件扫描阶段：快速收集所有需要加载的配置文件
-// - 并行加载阶段：每个配置文件在独立 goroutine 中加载，充分利用多核 CPU
-// - 线程安全保证：使用细粒度锁保护共享数据结构，缓存使用无锁 CAS 更新
-//
-// 加载过程中出现的错误会被记录但不会中断整个加载过程
-// 返回值:
-//
-//	error: 加载过程中的错误，如果遍历目录失败则返回错误
-func (cm *ConfigManager233) LoadAllConfigs() error {
+// loadFilesIntoStaging 并行解析候选目录，收集所有错误；不会执行业务管理器回调。
+func (cm *ConfigManager233) loadFilesIntoStaging() error {
 	// 首先收集所有需要加载的配置文件（不持有锁）
 	type configFile struct {
 		path string
@@ -661,6 +648,7 @@ func (cm *ConfigManager233) LoadAllConfigs() error {
 	}
 
 	var filesToLoad []configFile
+	namePathMap := make(map[string]string)
 	err := filepath.Walk(cm.configDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -671,6 +659,9 @@ func (cm *ConfigManager233) LoadAllConfigs() error {
 
 		// 处理不同类型的配置文件
 		if !info.IsDir() {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("配置不接受符号链接: %s", path)
+			}
 			// 跳过临时文件和特殊文件
 			baseName := filepath.Base(path)
 			// 跳过 Excel 临时文件 (以 ~$ 开头) 和包含 ~ 或 # 的文件
@@ -683,6 +674,11 @@ func (cm *ConfigManager233) LoadAllConfigs() error {
 			ext := strings.ToLower(filepath.Ext(path))
 			switch ext {
 			case ".xlsx", ".xls", ".json", ".tsv":
+				name := strings.TrimSuffix(baseName, filepath.Ext(baseName))
+				if previous, exists := namePathMap[name]; exists {
+					return fmt.Errorf("配置表重复: %s 与 %s", previous, path)
+				}
+				namePathMap[name] = path
 				filesToLoad = append(filesToLoad, configFile{path: path, ext: ext})
 			}
 		}
@@ -702,6 +698,11 @@ func (cm *ConfigManager233) LoadAllConfigs() error {
 		wg.Add(1)
 		go func(f configFile) {
 			defer wg.Done()
+			defer func() {
+				if failure := recover(); failure != nil {
+					loadErrors <- fmt.Errorf("解析配置失败: %s: %v", f.path, failure)
+				}
+			}()
 
 			var loadErr error
 			switch f.ext {
@@ -735,36 +736,13 @@ func (cm *ConfigManager233) LoadAllConfigs() error {
 	// 等待所有加载完成
 	wg.Wait()
 	close(loadErrors)
-
-	// 加载完成后调用业务配置管理器的回调（批量）
-	cm.mutex.RLock()
-	configNames := make([]string, 0, len(cm.configs))
-	for configName := range cm.configs {
-		configNames = append(configNames, configName)
+	var failures []error
+	for failure := range loadErrors {
+		failures = append(failures, failure)
 	}
-	cm.mutex.RUnlock()
-
-	// 批量通知所有业务管理器（每个管理器收到独立的切片副本，防止数据污染）
-	if len(configNames) > 0 {
-		for _, manager := range cm.businessManagers {
-			// 为每个管理器创建独立副本，防止某个管理器修改影响其他管理器
-			configNamesCopy := make([]string, len(configNames))
-			copy(configNamesCopy, configNames)
-			manager.OnConfigLoadComplete(configNamesCopy)
-		}
+	if len(failures) > 0 {
+		return errors.Join(failures...)
 	}
-
-	// 首次加载完成后，调用 OnFirstAllConfigDone 回调
-	// 使用 CAS 确保只调用一次
-	if cm.isFirstLoadDone.CompareAndSwap(false, true) {
-		for _, manager := range cm.businessManagers {
-			manager.OnFirstAllConfigDone()
-		}
-		getLogger().Info("首次配置加载完成，已通知所有业务管理器")
-	}
-
-	// 更新最后一次加载配置的时间戳
-	cm.lastLoadTimeMs.Store(time.Now().UnixMilli())
 
 	return nil
 }
@@ -815,8 +793,7 @@ func getConfigByIdWithNameForManager[T any](cm *ConfigManager233, configName str
 	isInterface := tType != nil && tType.Kind() == reflect.Interface
 
 	// 优先从缓存获取 (Lock-Free)
-	idMapsPtr := cm.globalIdMaps.Load().(*map[string]map[string]interface{})
-	idMaps := *idMapsPtr
+	idMaps := getGlobalIdMapCache(cm)
 
 	// 如果 T 是接口类型，需要遍历所有配置查找实现了接口的配置
 	if isInterface {
@@ -947,34 +924,18 @@ func typeNameOf[T any]() string {
 
 // getGlobalSliceCache 安全读取全局切片缓存
 func getGlobalSliceCache(cm *ConfigManager233) map[string][]interface{} {
-	if cm == nil {
+	if cm == nil || cm.cacheState.Load() == nil {
 		return nil
 	}
-	loaded := cm.globalSlices.Load()
-	if loaded == nil {
-		return nil
-	}
-	slicesPtr, ok := loaded.(*map[string][]interface{})
-	if !ok || slicesPtr == nil {
-		return nil
-	}
-	return *slicesPtr
+	return cm.cacheState.Load().sliceMap
 }
 
-// getGlobalIdMapCache 安全读取全局 ID 映射缓存
+// getGlobalIdMapCache 安全读取当前完整版本的 ID 索引。
 func getGlobalIdMapCache(cm *ConfigManager233) map[string]map[string]interface{} {
-	if cm == nil {
+	if cm == nil || cm.cacheState.Load() == nil {
 		return nil
 	}
-	loaded := cm.globalIdMaps.Load()
-	if loaded == nil {
-		return nil
-	}
-	idMapsPtr, ok := loaded.(*map[string]map[string]interface{})
-	if !ok || idMapsPtr == nil {
-		return nil
-	}
-	return *idMapsPtr
+	return cm.cacheState.Load().idMap
 }
 
 // convertMapToStruct 将 map[string]interface{} 转换为指定的 struct 类型
@@ -1412,16 +1373,16 @@ func GetKvToCsvStringList[T any](id string, defaultVal []string) []string {
 //
 //	error: 重载过程中的错误
 func (cm *ConfigManager233) Reload() error {
-	cm.mutex.Lock()
-	defer cm.mutex.Unlock()
-
 	// 重新加载所有配置（内部会调用 OnConfigLoadComplete 批量回调）
 	if err := cm.LoadAllConfigs(); err != nil {
 		return err
 	}
 
 	// 调用所有重载回调
-	for _, fn := range cm.reloadFuncs {
+	cm.mutex.RLock()
+	callbacks := append([]func(){}, cm.reloadFuncs...)
+	cm.mutex.RUnlock()
+	for _, fn := range callbacks {
 		fn()
 	}
 
@@ -1573,41 +1534,22 @@ func (cm *ConfigManager233) setConfigCache(configName string, idMap map[string]i
 		convertedSlice = slice
 	}
 
-	// 1. 无锁更新 ID Maps (CAS 重试)
-	for {
-		currentIdMapsPtr := cm.globalIdMaps.Load().(*map[string]map[string]interface{})
-		currentIdMaps := *currentIdMapsPtr
-
-		// Copy-On-Write
-		newIdMaps := make(map[string]map[string]interface{}, len(currentIdMaps)+1)
-		for k, v := range currentIdMaps {
-			newIdMaps[k] = v
+	// 单表开发监听也将两类索引一起切换；全量发布始终使用候选提交。
+	cm.reloadMu.Lock()
+	defer cm.reloadMu.Unlock()
+	current := cm.cacheState.Load()
+	next := newManagerCache()
+	if current != nil {
+		for name, value := range current.idMap {
+			next.idMap[name] = value
 		}
-		newIdMaps[configName] = convertedIdMap
-
-		// CAS 尝试更新
-		if cm.globalIdMaps.CompareAndSwap(currentIdMapsPtr, &newIdMaps) {
-			break
+		for name, value := range current.sliceMap {
+			next.sliceMap[name] = value
 		}
 	}
-
-	// 2. 无锁更新 Slices (CAS 重试)
-	for {
-		currentSlicesPtr := cm.globalSlices.Load().(*map[string][]interface{})
-		currentSlices := *currentSlicesPtr
-
-		// Copy-On-Write
-		newSlices := make(map[string][]interface{}, len(currentSlices)+1)
-		for k, v := range currentSlices {
-			newSlices[k] = v
-		}
-		newSlices[configName] = convertedSlice
-
-		// CAS 尝试更新
-		if cm.globalSlices.CompareAndSwap(currentSlicesPtr, &newSlices) {
-			break
-		}
-	}
+	next.idMap[configName] = convertedIdMap
+	next.sliceMap[configName] = convertedSlice
+	cm.cacheState.Store(next)
 }
 
 // getConfigMap 获取配置映射（内部方法）
@@ -1621,8 +1563,7 @@ func (cm *ConfigManager233) setConfigCache(configName string, idMap map[string]i
 //	map[string]interface{}: ID -> 配置 数据映射
 //	bool: 配置是否存在
 func (cm *ConfigManager233) getConfigMap(configName string) (map[string]interface{}, bool) {
-	idMapsPtr := cm.globalIdMaps.Load().(*map[string]map[string]interface{})
-	idMaps := *idMapsPtr
+	idMaps := getGlobalIdMapCache(cm)
 	idMap, exists := idMaps[configName]
 	return idMap, exists
 }

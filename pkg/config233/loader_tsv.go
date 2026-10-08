@@ -43,8 +43,7 @@ func (cm *ConfigManager233) loadTsvConfigThreadSafe(filePath string) error {
 			if converted, err := cm.convertMapToRegisteredStruct(fileName, item); err == nil {
 				configMap[id] = converted
 			} else {
-				// 转换失败则使用原始 map
-				configMap[id] = item
+				return fmt.Errorf("转换 TSV 配置项失败: %s id=%s: %w", fileName, id, err)
 			}
 		}
 	}
@@ -57,9 +56,7 @@ func (cm *ConfigManager233) loadTsvConfigThreadSafe(filePath string) error {
 			slice[i] = converted
 			getLogger().Info("成功转换TSV配置项", "index", i, "configName", fileName, "itemId", v["itemId"])
 		} else {
-			// 转换失败则使用原始 map
-			slice[i] = v
-			getLogger().Error(err, "转换TSV配置项失败", "index", i, "configName", fileName, "data", v)
+			return fmt.Errorf("转换 TSV 配置项失败: %s row=%d: %w", fileName, i, err)
 		}
 	}
 

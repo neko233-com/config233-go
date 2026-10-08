@@ -31,7 +31,7 @@ func (cm *ConfigManager233) loadExcelConfigThreadSafe(filePath string) error {
 		if c, err := cm.convertMapToRegisteredStruct(fileName, item); err == nil {
 			converted = c
 		} else {
-			getLogger().Error(err, "转换配置项失败", "index", i, "configName", fileName, "data", item)
+			return fmt.Errorf("转换配置项失败: %s row=%d: %w", fileName, i, err)
 		}
 
 		// 优先使用 id/ID/Id/itemId 字段作为配置 ID

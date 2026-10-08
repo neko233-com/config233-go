@@ -70,7 +70,7 @@ func (cm *ConfigManager233) loadJsonConfigThreadSafe(filePath string) (err error
 		if c, err := cm.convertMapToRegisteredStruct(fileName, item); err == nil {
 			converted = c
 		} else {
-			getLogger().Error(err, "转换JSON配置项失败", "index", i, "configName", fileName, "data", item)
+			return fmt.Errorf("转换 JSON 配置项失败: %s row=%d: %w", fileName, i, err)
 		}
 
 		// 尝试从原始 map 中提取 ID（支持 "id", "ID", "Id" 等字段）
