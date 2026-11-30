@@ -272,6 +272,13 @@ func (h *ExcelConfigHandler) setFieldValue(field reflect.Value, value string) {
 		h.setSliceFieldValue(field, value)
 		return
 	}
+	switch field.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64, reflect.Bool:
+		// Excel 的数字显示格式可能在值两端产生空白；文本字段保持原样。
+		value = strings.TrimSpace(value)
+	}
 
 	// 空字符串处理：对于数值类型设置为 0，字符串保持空，布尔���型为 false
 	if value == "" {
@@ -374,6 +381,11 @@ func (h *ExcelConfigHandler) setSliceFieldValue(field reflect.Value, value strin
 
 // convertValue 根据类型字符串转换值
 func (h *ExcelConfigHandler) convertValue(value string, typeStr string) interface{} {
+	switch typeStr {
+	case "int", "int32", "long", "int64", "float", "float32", "double", "float64", "bool", "boolean":
+		// 与客户端导表一致，仅规范化数字和布尔值的首尾空白。
+		value = strings.TrimSpace(value)
+	}
 	// 空值直接返回
 	if value == "" {
 		return value
