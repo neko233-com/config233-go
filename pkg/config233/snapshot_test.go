@@ -125,3 +125,77 @@ func TestReloadDoesNotHoldReadLockDuringCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestConfigChangesAreAtomicAndOnlyNotifyChangedTables(t *testing.T) {
+	dir := t.TempDir()
+	writeSnapshotFixture(t, dir, "SnapshotFixture.json", `[{"id":1,"value":10}]`)
+	writeSnapshotFixture(t, dir, "Other.json", `[{"id":2}]`)
+	cm := NewIndependentConfigManager233(dir)
+	cm.RegisterType(reflect.TypeOf(SnapshotFixture{}))
+	if err := cm.LoadAllConfigs(); err != nil {
+		t.Fatal(err)
+	}
+	observer := newMockBusinessManager()
+	cm.RegisterBusinessManager(observer)
+	writeSnapshotFixture(t, dir, "SnapshotFixture.json", `[{"id":1,"value":20}]`)
+	writeSnapshotFixture(t, dir, "Other.json", `{broken`)
+	candidate, err := cm.PrepareConfigChanges(dir, []string{"SnapshotFixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cm.CommitConfigSnapshot(candidate); err != nil {
+		t.Fatal(err)
+	}
+	item, _ := cm.GetConfigById[SnapshotFixture](1)
+	if item.Value != 20 || cm.GetConfigCount("Other") != 1 {
+		t.Fatal("changed or unchanged table has wrong state")
+	}
+	if !reflect.DeepEqual(observer.receivedConfigNames, [][]string{{"SnapshotFixture"}}) {
+		t.Fatalf("unexpected notifications: %v", observer.receivedConfigNames)
+	}
+	writeSnapshotFixture(t, dir, "SnapshotFixture.json", `[{"id":1,"value":30}]`)
+	if _, err := cm.PrepareConfigChanges(dir, []string{"SnapshotFixture", "Other"}); err == nil {
+		t.Fatal("invalid batch accepted")
+	}
+	item, _ = cm.GetConfigById[SnapshotFixture](1)
+	if item.Value != 20 {
+		t.Fatal("failed batch changed live configuration")
+	}
+	if err := os.Remove(filepath.Join(dir, "Other.json")); err != nil {
+		t.Fatal(err)
+	}
+	candidate, err = cm.PrepareConfigChanges(dir, []string{"Other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cm.CommitConfigSnapshot(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if cm.GetConfigCount("Other") != 0 {
+		t.Fatal("deleted table retained")
+	}
+}
+
+func TestConfigChangesRejectStaleCandidates(t *testing.T) {
+	dir := t.TempDir()
+	writeSnapshotFixture(t, dir, "SnapshotFixture.json", `[{"id":1,"value":10}]`)
+	cm := NewIndependentConfigManager233(dir)
+	cm.RegisterType(reflect.TypeOf(SnapshotFixture{}))
+	if err := cm.LoadAllConfigs(); err != nil {
+		t.Fatal(err)
+	}
+	one, err := cm.PrepareConfigChanges(dir, []string{"SnapshotFixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := cm.PrepareConfigChanges(dir, []string{"SnapshotFixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cm.CommitConfigSnapshot(one); err != nil {
+		t.Fatal(err)
+	}
+	if err = cm.CommitConfigSnapshot(two); err == nil {
+		t.Fatal("stale incremental snapshot accepted")
+	}
+}

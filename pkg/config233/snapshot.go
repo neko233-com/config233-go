@@ -3,8 +3,11 @@ package config233
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -22,10 +25,11 @@ func newManagerCache() *managerCache {
 // ConfigSnapshot 是完成解析、尚未激活的配置集；不启动监听、不修改全局单例。
 // View 只用于提交前校验，不能写入配置对象或启动其文件监听。
 type ConfigSnapshot struct {
-	owner    *ConfigManager233
-	base     *managerCache
-	view     *ConfigManager233
-	consumed atomic.Bool
+	owner        *ConfigManager233
+	base         *managerCache
+	view         *ConfigManager233
+	consumed     atomic.Bool
+	changedNames []string
 }
 
 // NewIndependentConfigManager233 创建独立管理器，适合夹具及发布前校验。
@@ -41,6 +45,119 @@ func NewIndependentConfigManager233(configDir string) *ConfigManager233 {
 
 // View 返回与线上状态隔离的候选视图，供业务使用强类型查询完成校验。
 func (s *ConfigSnapshot) View() *ConfigManager233 { return s.view }
+
+// PrepareConfigChanges 只解析指定表，在独立视图中合并旧表并原子提交。
+// names 为配置名，删除的表从候选快照移除；同名文件冲突和解析错误均拒绝提交。
+func (cm *ConfigManager233) PrepareConfigChanges(directory string, names []string) (_ *ConfigSnapshot, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("解析配置变更失败: %v", p)
+		}
+	}()
+	wanted := make(map[string]bool, len(names))
+	for _, name := range names {
+		if name == "" || filepath.Base(name) != name || name == "." || name == ".." {
+			return nil, fmt.Errorf("非法配置名 %q", name)
+		}
+		wanted[name] = true
+	}
+	cm.mutex.RLock()
+	if directory == "" {
+		directory = cm.configDir
+	}
+	base := cm.cacheState.Load()
+	view := NewIndependentConfigManager233(directory)
+	for name, value := range cm.configs {
+		view.configs[name] = value
+	}
+	for name, value := range cm.configMaps {
+		view.configMaps[name] = value
+	}
+	cm.mutex.RUnlock()
+	copyCache := newManagerCache()
+	if base != nil {
+		for name, value := range base.idMap {
+			copyCache.idMap[name] = value
+		}
+		for name, value := range base.sliceMap {
+			copyCache.sliceMap[name] = value
+		}
+	}
+	view.cacheState.Store(copyCache)
+	cm.registerTypeMu.RLock()
+	for name, typ := range cm.registeredTypes {
+		view.registeredTypes[name] = typ
+	}
+	cm.registerTypeMu.RUnlock()
+	paths := make(map[string]string)
+	err = filepath.Walk(directory, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if isHiddenDir(info) {
+			return filepath.SkipDir
+		}
+		if info.IsDir() {
+			return nil
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("配置不接受符号链接: %s", path)
+		}
+		baseName := filepath.Base(path)
+		if strings.ContainsAny(baseName, "~#") {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(baseName))
+		if ext != ".xlsx" && ext != ".xls" && ext != ".json" && ext != ".tsv" {
+			return nil
+		}
+		name := strings.TrimSuffix(baseName, filepath.Ext(baseName))
+		if previous, ok := paths[name]; ok {
+			return fmt.Errorf("配置表重复: %s 与 %s", previous, path)
+		}
+		paths[name] = path
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	changed := make([]string, 0, len(wanted))
+	for name := range wanted {
+		changed = append(changed, name)
+		delete(view.configs, name)
+		delete(view.configMaps, name)
+		current := view.cacheState.Load()
+		next := newManagerCache()
+		for k, v := range current.idMap {
+			if k != name {
+				next.idMap[k] = v
+			}
+		}
+		for k, v := range current.sliceMap {
+			if k != name {
+				next.sliceMap[k] = v
+			}
+		}
+		view.cacheState.Store(next)
+		path, exists := paths[name]
+		if !exists {
+			continue
+		}
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".xlsx", ".xls":
+			err = view.loadExcelConfigThreadSafe(path)
+		case ".json":
+			err = view.loadJsonConfigThreadSafe(path)
+		case ".tsv":
+			err = view.loadTsvConfigThreadSafe(path)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("加载变更配置 %s: %w", name, err)
+		}
+	}
+	sort.Strings(changed)
+	return &ConfigSnapshot{owner: cm, base: base, view: view, changedNames: changed}, nil
+}
 
 // PrepareConfigSnapshot 在隔离管理器中完整解析目录；任一文件失败均不改变线上状态。
 func (cm *ConfigManager233) PrepareConfigSnapshot(directory string) (*ConfigSnapshot, error) {
@@ -81,6 +198,12 @@ func (cm *ConfigManager233) CommitConfigSnapshot(s *ConfigSnapshot) error {
 	for name := range s.view.configMaps {
 		nameMap[name] = true
 	}
+	if s.changedNames != nil {
+		nameMap = make(map[string]bool, len(s.changedNames))
+		for _, name := range s.changedNames {
+			nameMap[name] = true
+		}
+	}
 	cm.configs = s.view.configs
 	cm.configMaps = s.view.configMaps
 	cm.configDir = s.view.configDir
@@ -106,7 +229,9 @@ func (cm *ConfigManager233) CommitConfigSnapshot(s *ConfigSnapshot) error {
 	}
 	if cm.isOpenWriteTempFile {
 		for name, rows := range s.view.cacheState.Load().sliceMap {
-			cm.ExportConfigToJSON(name, rows)
+			if s.changedNames == nil || nameMap[name] {
+				cm.ExportConfigToJSON(name, rows)
+			}
 		}
 	}
 	return nil
