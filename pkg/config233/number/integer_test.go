@@ -1,6 +1,59 @@
 package number
 
-import "testing"
+import (
+	"math"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func TestIntegerBoundariesAndNoise(t *testing.T) {
+	for _, bits := range []int{8, 16, 32, 64} {
+		limit := uint64(1) << (bits - 1)
+		for _, v := range []int64{-int64(limit), int64(limit - 1)} {
+			for _, suffix := range []string{"", ".0", "e0"} {
+				text := strconv.FormatInt(v, 10) + suffix
+				if got, err := ParseInt(text, bits); err != nil || got != v {
+					t.Fatalf("int%d %q: %d %v", bits, text, got, err)
+				}
+			}
+		}
+		for _, text := range []string{strconv.FormatUint(limit, 10) + ".0", "-" + strconv.FormatUint(limit+1, 10) + "e0"} {
+			if _, err := ParseInt(text, bits); err == nil {
+				t.Fatalf("int%d accepted %s", bits, text)
+			}
+		}
+	}
+	for _, n := range []int64{-430150440, -16080, -1, 1, 4080, 197450, 430150440} {
+		for _, direction := range []float64{math.Inf(-1), math.Inf(1)} {
+			text := strconv.FormatFloat(math.Nextafter(float64(n), direction), 'g', -1, 64)
+			if got, err := ParseInt(text, 64); err != nil || got != n {
+				t.Errorf("noise %q: %d %v", text, got, err)
+			}
+		}
+	}
+	for _, text := range []string{"1e1000", "-0.000000000000000001", "1.0.0", "NaN", "∞", "1/1", "1_0.0", "0x10", "1" + strings.Repeat("0", 200) + ".0", "9007199254740992.00000001"} {
+		if _, err := ParseInt(text, 64); err == nil {
+			t.Errorf("accepted %q", text)
+		}
+	}
+}
+
+func FuzzIntegerCell(f *testing.F) {
+	for _, s := range []string{"0", "-1", "4.0800000000000005e3", "1e-999", "-9223372036854775808.0", "18446744073709551615", "1/2", "\x00"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, text string) {
+		if n, err := ParseInt(text, 64); err == nil {
+			if again, e := ParseInt(strconv.FormatInt(n, 10), 64); e != nil || again != n {
+				t.Fatal("signed result failed round trip")
+			}
+			if u, e := ParseUint(text, 64); e == nil && (n < 0 || uint64(n) != u) {
+				t.Fatal("inconsistent signed and unsigned result")
+			}
+		}
+	})
+}
 
 func TestSignedIntegers(t *testing.T) {
 	for text, want := range map[string]int64{

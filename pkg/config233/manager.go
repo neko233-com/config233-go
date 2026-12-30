@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -488,6 +489,9 @@ func toInt64(v interface{}) (int64, error) {
 	case int64:
 		return t, nil
 	case uint:
+		if uint64(t) > math.MaxInt64 {
+			return 0, strconv.ErrRange
+		}
 		return int64(t), nil
 	case uint8:
 		return int64(t), nil
@@ -496,11 +500,17 @@ func toInt64(v interface{}) (int64, error) {
 	case uint32:
 		return int64(t), nil
 	case uint64:
+		if t > math.MaxInt64 {
+			return 0, strconv.ErrRange
+		}
 		return int64(t), nil
 	case float32:
-		return int64(t), nil
+		return toInt64(float64(t))
 	case float64:
-		return int64(t), nil
+		if math.Trunc(t) == t && t >= -0x1p63 && t < 0x1p63 {
+			return int64(t), nil
+		}
+		return number.ParseInt(strconv.FormatFloat(t, 'g', -1, 64), 64)
 	case string:
 		if t == "" {
 			return 0, nil
@@ -514,16 +524,12 @@ func toInt64(v interface{}) (int64, error) {
 // toUint64 将 interface{} 转换为 uint64
 func toUint64(v interface{}) (uint64, error) {
 	switch t := v.(type) {
-	case int:
-		return uint64(t), nil
-	case int8:
-		return uint64(t), nil
-	case int16:
-		return uint64(t), nil
-	case int32:
-		return uint64(t), nil
-	case int64:
-		return uint64(t), nil
+	case int, int8, int16, int32, int64:
+		signed, err := toInt64(t)
+		if err != nil || signed < 0 {
+			return 0, strconv.ErrRange
+		}
+		return uint64(signed), nil
 	case uint:
 		return uint64(t), nil
 	case uint8:
@@ -535,9 +541,12 @@ func toUint64(v interface{}) (uint64, error) {
 	case uint64:
 		return t, nil
 	case float32:
-		return uint64(t), nil
+		return toUint64(float64(t))
 	case float64:
-		return uint64(t), nil
+		if math.Trunc(t) == t && t >= 0 && t < 0x1p64 {
+			return uint64(t), nil
+		}
+		return number.ParseUint(strconv.FormatFloat(t, 'g', -1, 64), 64)
 	case string:
 		if t == "" {
 			return 0, nil
