@@ -17,6 +17,10 @@ func TestConvertValueTrimsTypedWhitespace(t *testing.T) {
 		want  interface{}
 	}{
 		{" 1446050 ", "int", 1446050},
+		{" 1234.0000000000002 ", "int", 1234},
+		{"2345.9999999999995", "long", int64(2346)},
+		{"42.5", "long", "42.5"},
+		{"42.0", "string", "42.0"},
 		{"\t9223372036854775807 ", "long", int64(9223372036854775807)},
 		{" 1.5 ", "float", float32(1.5)},
 		{" 2.5 ", "double", float64(2.5)},

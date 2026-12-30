@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/neko233-com/config233-go/pkg/config233/dto"
+	"github.com/neko233-com/config233-go/pkg/config233/number"
 )
 
 // TsvConfigHandler TSV 配置处理器
@@ -132,11 +133,11 @@ func (h *TsvConfigHandler) setFieldValue(field reflect.Value, value string) {
 	case reflect.String:
 		field.SetString(value)
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		if intVal, err := strconv.ParseInt(value, 10, 64); err == nil {
+		if intVal, err := number.ParseInt(value, field.Type().Bits()); err == nil {
 			field.SetInt(intVal)
 		}
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		if uintVal, err := strconv.ParseUint(value, 10, 64); err == nil {
+		if uintVal, err := number.ParseUint(value, field.Type().Bits()); err == nil {
 			field.SetUint(uintVal)
 		}
 	case reflect.Float32, reflect.Float64:

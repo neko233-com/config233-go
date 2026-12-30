@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 
 	"github.com/fsnotify/fsnotify"
+	"github.com/neko233-com/config233-go/pkg/config233/number"
 )
 
 // ConfigManager233 全新的配置管理器，支持热重载
@@ -374,12 +375,18 @@ func setFieldValueFromInterface(field reflect.Value, value interface{}, configNa
 		if err != nil {
 			return fmt.Errorf("无法将 '%v' 转换为 int: %w", value, err)
 		}
+		if field.OverflowInt(intVal) {
+			return fmt.Errorf("整数 %d 超出 %s 范围", intVal, field.Type())
+		}
 		field.SetInt(intVal)
 
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		uintVal, err := toUint64(value)
 		if err != nil {
 			return fmt.Errorf("无法将 '%v' 转换为 uint: %w", value, err)
+		}
+		if field.OverflowUint(uintVal) {
+			return fmt.Errorf("无符号整数 %d 超出 %s 范围", uintVal, field.Type())
 		}
 		field.SetUint(uintVal)
 
@@ -498,7 +505,7 @@ func toInt64(v interface{}) (int64, error) {
 		if t == "" {
 			return 0, nil
 		}
-		return strconv.ParseInt(t, 10, 64)
+		return number.ParseInt(t, 64)
 	default:
 		return 0, fmt.Errorf("unsupported type %T", v)
 	}
@@ -535,7 +542,7 @@ func toUint64(v interface{}) (uint64, error) {
 		if t == "" {
 			return 0, nil
 		}
-		return strconv.ParseUint(t, 10, 64)
+		return number.ParseUint(t, 64)
 	default:
 		return 0, fmt.Errorf("unsupported type %T", v)
 	}

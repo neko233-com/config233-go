@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/neko233-com/config233-go/pkg/config233/dto"
+	"github.com/neko233-com/config233-go/pkg/config233/number"
 
 	"github.com/xuri/excelize/v2"
 )
@@ -302,7 +303,7 @@ func (h *ExcelConfigHandler) setFieldValue(field reflect.Value, value string) {
 		field.SetString(value)
 
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		intVal, err := strconv.ParseInt(value, 10, 64)
+		intVal, err := number.ParseInt(value, field.Type().Bits())
 		if err != nil {
 			fmt.Printf("\033[31m[ERROR] 字段类型转换失败: 无法将 '%s' 转换为 int, 错误: %v\033[0m\n", value, err)
 			return
@@ -310,7 +311,7 @@ func (h *ExcelConfigHandler) setFieldValue(field reflect.Value, value string) {
 		field.SetInt(intVal)
 
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		uintVal, err := strconv.ParseUint(value, 10, 64)
+		uintVal, err := number.ParseUint(value, field.Type().Bits())
 		if err != nil {
 			fmt.Printf("\033[31m[ERROR] 字段类型转换失败: 无法将 '%s' 转换为 uint, 错误: %v\033[0m\n", value, err)
 			return
@@ -393,11 +394,11 @@ func (h *ExcelConfigHandler) convertValue(value string, typeStr string) interfac
 
 	switch typeStr {
 	case "int", "int32":
-		if intVal, err := strconv.Atoi(value); err == nil {
-			return intVal
+		if intVal, err := number.ParseInt(value, 32); err == nil {
+			return int(intVal)
 		}
 	case "long", "int64":
-		if intVal, err := strconv.ParseInt(value, 10, 64); err == nil {
+		if intVal, err := number.ParseInt(value, 64); err == nil {
 			return intVal
 		}
 	case "float", "float32":
